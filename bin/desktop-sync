@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Copy the explicitly managed desktop configuration between this checkout and XDG_CONFIG_HOME."""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+REPO = ROOT / 'config'
+CONFIG = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config').expanduser()
+FILES = [
+    'niri/config.kdl', 'niri/dms/cursor.kdl', 'niri/dms/binds.kdl',
+    'niri/dms/layout.kdl', 'niri/dms/windowrules.kdl',
+    'dms/settings.json', 'dms/clsettings.json', 'dms/plugin_settings.json',
+    'dms/plugins.lock.json',
+]
+
+def copy(src, dst):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    print(f'{src} -> {dst}')
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['capture', 'apply', 'check'])
+    args = parser.parse_args()
+    if args.action == 'capture':
+        missing = [str(CONFIG / f) for f in FILES if not (CONFIG / f).is_file()]
+        if missing:
+            sys.exit('Missing files; nothing captured:\n' + '\n'.join(missing))
+        for f in FILES:
+            copy(CONFIG / f, REPO / f)
+        return
+    missing = [str(REPO / f) for f in FILES if not (REPO / f).is_file()]
+    if missing:
+        sys.exit('Missing checkout files:\n' + '\n'.join(missing))
+    import json
+    for f in FILES:
+        if f.endswith('.json'):
+            with (REPO / f).open() as stream:
+                json.load(stream)
+    if not shutil.which('niri'):
+        sys.exit('niri is required to validate the configuration.')
+    with tempfile.TemporaryDirectory(prefix='desktop-sync-') as tmp:
+        stage = Path(tmp)
+        for f in FILES:
+            copy(REPO / f, stage / f)
+        output = stage / 'niri/dms/outputs.kdl'
+        local_output = CONFIG / 'niri/dms/outputs.kdl'
+        if local_output.is_file():
+            shutil.copy2(local_output, output)
+        elif local_output.is_symlink():
+            sys.exit(f'Broken local output profile: {local_output}')
+        else:
+            output.write_text('// Local display profile managed by DMS.\n')
+        subprocess.run(['niri', 'validate', '--config', str(stage / 'niri/config.kdl')], check=True)
+    if args.action == 'check':
+        print('Configuration is valid.')
+        return
+    # Snapshot existing files first. copy2 follows a symlink without changing the link.
+    backup_root = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state').expanduser() / 'desktop-sync'
+    backup_root.mkdir(parents=True, exist_ok=True)
+    backup = Path(tempfile.mkdtemp(prefix='backup-', dir=backup_root))
+    for f in FILES:
+        target = CONFIG / f
+        if target.is_symlink():
+            sys.exit(f'Refusing to overwrite symlink: {target}; backup so far: {backup}')
+        if target.exists() and not target.is_file():
+            sys.exit(f'Refusing to overwrite non-file: {target}; backup so far: {backup}')
+    for f in FILES:
+        target = CONFIG / f
+        if target.is_file():
+            copy(target, backup / f)
+    for f in FILES:
+        copy(REPO / f, CONFIG / f)
+    output = CONFIG / 'niri/dms/outputs.kdl'
+    if not output.exists() and not output.is_symlink():
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text('// Local display profile managed by DMS.\n')
+        print(f'Created {output}; configure displays in DMS.')
+    print(f'Existing managed files backed up to {backup}.')
+    print('Restore plugins with: dms plugins restore')
+    print('Restart DMS or log out and back in to load settings.')
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.exit(f'desktop-sync: {exc}')

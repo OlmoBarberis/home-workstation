@@ -1,0 +1,6 @@
+# Machine-specific display profiles, caches, and local secrets do not belong here.
+config/niri/dms/outputs.kdl
+config/niri/dms/profiles/
+config/dms/monitors.json
+config/dms/plugins/
+__pycache__/

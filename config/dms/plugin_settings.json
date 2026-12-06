@@ -1,0 +1,10 @@
+{
+  "calculator": {
+    "enabled": true,
+    "trigger": "="
+  },
+  "dockerManager": {
+    "enabled": true,
+    "groupByCompose": false
+  }
+}
